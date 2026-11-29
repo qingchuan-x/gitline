@@ -7,9 +7,11 @@ export interface BlameOptions {
 }
 
 const UNCOMMITTED_SHA = /^0+$/;
+const LINE_HEADER = /^([0-9a-f]{40}|[0-9a-f]{64}) \d+ ([1-9]\d*)(?: \d+)?$/;
 
 /**
- * 对单个文件执行 git blame --porcelain，返回 行号(1-based) -> BlameLine。
+ * 对单个文件执行 git blame --line-porcelain，返回 行号(1-based) -> BlameLine。
+ * 每行都携带完整元数据，避免重复出现的提交或未提交块沿用其他行的归属。
  * 文件不在仓库 / git 报错 → null。
  */
 export async function blameFile(absFilePath: string, opts: BlameOptions): Promise<BlameResult | null> {
@@ -17,7 +19,7 @@ export async function blameFile(absFilePath: string, opts: BlameOptions): Promis
   if (!repoRoot) return null;
 
   const rel = relative(repoRoot, absFilePath).split(sep).join("/");
-  const args: string[] = ["blame", "--porcelain", "--encoding=UTF-8"];
+  const args: string[] = ["blame", "--line-porcelain", "--encoding=UTF-8"];
   if (opts.ignoreWhitespace) args.push("-w");
   args.push("--", rel);
 
@@ -31,66 +33,50 @@ export async function blameFile(absFilePath: string, opts: BlameOptions): Promis
 }
 
 /**
- * 解析 porcelain 输出。
- * 注意 porcelain 稀疏格式：同一 commit 的每组只有首行 header 带元数据 + numLines，
- * 后续行是「续行 header」（只有 sha/orig/final，无元数据），续行归属当前组。
+ * 解析 --line-porcelain 输出：每个 header、元数据和内容行对应一个独立结果。
+ * header 的组行数不用于预填其他行；缺少元数据的记录也不继承上一行的提交。
  */
 export function parsePorcelain(output: string): BlameResult {
   const result: BlameResult = new Map<number, BlameLine>();
-  const lines = output.split("\n");
-  const n = lines.length;
-  let i = 0;
-  let current: BlameLine | null = null;
+  const lines = output.split(/\r?\n/);
 
-  while (i < n) {
-    const line = lines[i];
-    if (line.trim() === "") { i++; continue; }
-    // 内容行：归属已在 header 阶段按 numLines/续行分配完毕，这里仅跳过
-    if (line.startsWith("\t")) { i++; continue; }
+  for (let i = 0; i < lines.length; i++) {
+    const header = LINE_HEADER.exec(lines[i]);
+    if (!header) continue;
+    const sha = header[1];
+    const finalLine = Number(header[2]);
+    const info: BlameLine = {
+      sha,
+      author: "",
+      time: 0,
+      message: "",
+      fileName: "",
+      uncommitted: UNCOMMITTED_SHA.test(sha),
+    };
+    let hasAuthor = false;
 
-    const parts = line.split(/\s+/);
-    if (parts.length < 3) { i++; continue; }
-    const sha = parts[0];
-    const finalLine = parseInt(parts[2], 10);
-    if (isNaN(finalLine) || finalLine < 1) { i++; continue; }
-    let numLines = parts.length >= 4 ? parseInt(parts[3], 10) : 1;
-    if (isNaN(numLines) || numLines < 1) numLines = 1;
-
-    // 读取元数据；若下一行直接是内容行（无元数据）→ 这是续行 header
-    i++;
-    let author = "";
-    let authorTime = 0;
-    let summary = "";
-    let fileName = "";
-    let hasMeta = false;
-    while (i < n && !lines[i].startsWith("\t")) {
+    while (++i < lines.length) {
       const meta = lines[i];
-      hasMeta = true;
-      if (meta.startsWith("author ")) author = meta.slice(7);
-      else if (meta.startsWith("author-time ")) authorTime = parseInt(meta.slice(12), 10) || 0;
-      else if (meta.startsWith("summary ")) summary = meta.slice(8);
-      else if (meta.startsWith("filename ")) fileName = meta.slice(9);
-      i++;
+      if (meta.startsWith("\t")) {
+        if (hasAuthor) result.set(finalLine, info);
+        break;
+      }
+      if (LINE_HEADER.test(meta)) {
+        // 不完整记录不能吞掉下一条 header。
+        i--;
+        break;
+      }
+      if (meta.startsWith("author ")) {
+        info.author = meta.slice(7);
+        hasAuthor = true;
+      } else if (meta.startsWith("author-time ")) {
+        info.time = parseInt(meta.slice(12), 10) || 0;
+      } else if (meta.startsWith("summary ")) {
+        info.message = meta.slice(8);
+      } else if (meta.startsWith("filename ")) {
+        info.fileName = meta.slice(9);
+      }
     }
-
-    if (hasMeta) {
-      current = {
-        sha,
-        author,
-        time: authorTime,
-        message: summary,
-        fileName,
-        uncommitted: UNCOMMITTED_SHA.test(sha),
-      };
-      // numLines 个连续行同属本组（后续续行 header 会再次命中，覆盖为同一对象）
-      for (let k = 0; k < numLines; k++) result.set(finalLine + k, current);
-    } else if (current) {
-      // 续行 header：归属当前组
-      result.set(finalLine, current);
-    }
-
-    // 消费本 header 对应的 1 个内容行
-    if (i < n && lines[i].startsWith("\t")) i++;
   }
 
   return result;
