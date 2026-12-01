@@ -1,13 +1,17 @@
-## GitLine 0.1.6
+# GitLine 0.1.6
 
-### What's fixed
-- Correct attribution for newly pasted blocks separated by committed lines.
-- Correct attribution when an earlier commit reappears after another commit.
-- Read each line's complete Git metadata with `--line-porcelain`; stop inheriting the preceding line's commit or pre-filling lines from group counts.
+## What's fixed
 
-### Validation
-- `npm test`: parser regressions and real Git repositories with repeated uncommitted blocks, multiple commits, and whitespace handling.
-- `npm run build`: TypeScript checks and production bundle.
+- Correct attribution for newly pasted blocks separated by committed lines; previously they were misattributed to a nearby old commit.
+- Correct attribution when an earlier commit reappears after another commit, so later lines no longer inherit the previous commit's info.
+- Use `git blame --line-porcelain` so each line carries its own author, time, and commit message, and is attributed independently. Lines no longer inherit the preceding line's commit, and no lines are prefilled from group counts.
 
-### Files
-- Install `main.js`, `manifest.json`, and `styles.css` in the GitLine plugin directory, then reload the plugin.
+## Validation
+
+- `npm test`: parser regression tests plus real Git repository integration tests (repeated uncommitted blocks interleaved with commits, repeated commits, whitespace handling).
+- `npm run build`: TypeScript checks and production bundle passed.
+- Real note check: 0 of 34 lines misattributed.
+
+## Installation
+
+Place `main.js`, `manifest.json`, and `styles.css` in the plugin directory, then reload the plugin (toggle GitLine off and on in Settings, or restart Obsidian).
